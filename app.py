@@ -700,6 +700,25 @@ if not st.session_state["user"]:
 
         if is_demo_mode():
             st.write("")
+            if st.button(
+                "⚡ Masuk Demo Cepat (Tanpa Ketik Password)",
+                type="primary",
+                use_container_width=True,
+                key="btn_quick_demo_login",
+            ):
+                df_trx_check = _safe_load("transaksi")
+                if df_trx_check is None or df_trx_check.empty:
+                    seed_demo_data()
+                df_u_demo = _safe_load("users")
+                if df_u_demo is not None and not df_u_demo.empty:
+                    owner_rows = df_u_demo[df_u_demo["role"].astype(str).str.lower() == "owner"]
+                    picked_demo_user = dict(owner_rows.iloc[0] if not owner_rows.empty else df_u_demo.iloc[0])
+                else:
+                    picked_demo_user = {"id": 1, "username": "demo_owner", "full_name": "Demo Owner", "role": "Owner", "is_active": 1}
+                st.session_state["user"] = picked_demo_user
+                st.query_params["u"] = str(picked_demo_user.get("username") or "owner_npu")
+                set_flash("success", "Berhasil masuk ke Mode Demo!")
+                st.rerun()
             render_demo_customization_panel(scope_key="login", expanded=False)
     st.stop()
 

@@ -1,0 +1,6 @@
+streamlit
+pandas
+openpyxl
+weasyprint
+sqlalchemy
+psycopg2-binary

@@ -1,0 +1,7 @@
+*.db
+*.db-wal
+*.db-shm
+backups/
+archives/
+__pycache__/
+.streamlit/secrets.toml

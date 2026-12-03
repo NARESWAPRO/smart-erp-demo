@@ -1,10 +1,11 @@
 import base64
 import io
-from pathlib import Path
 import json
 import os
 import re
 from datetime import datetime
+from pathlib import Path
+
 import pandas as pd
 import streamlit as st
 
@@ -31,10 +32,12 @@ from database import (
     import_from_excel,
     init_database,
     insert_row,
+    is_demo_mode,
     is_duplicate_transaction,
     load_table,
     replace_table,
     run_auto_backup,
+    seed_demo_data,
     update_company_profile,
     update_rows,
     verify_login,
@@ -53,6 +56,73 @@ _tagline = str(_profile.get("tagline") or "The Power Solution & Premium Service"
 _logo_path = str(_profile.get("logo_path") or "").strip()
 _ppn_persen = safe_float(_profile.get("ppn_persen"), 11.0)
 _pph23_persen = safe_float(_profile.get("pph23_persen"), 2.0)
+_raw_color = str(_profile.get("primary_color") or "#B91C1C").strip()
+_primary_color = _raw_color if re.match(r"^#[0-9A-Fa-f]{6}$", _raw_color) else "#B91C1C"
+
+
+def _hex_to_rgb_tuple(hex_color: str) -> tuple[int, int, int]:
+    h = hex_color.lstrip("#")
+    return (int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16))
+
+
+def _darken_hex(hex_color: str, factor: float = 0.82) -> str:
+    r, g, b = _hex_to_rgb_tuple(hex_color)
+    return f"#{max(0, int(r * factor)):02x}{max(0, int(g * factor)):02x}{max(0, int(b * factor)):02x}"
+
+
+def _inject_dynamic_theme_css(primary_hex: str) -> None:
+    """Menyuntikkan CSS dinamis berdasarkan primary_color dari company_profile."""
+    r, g, b = _hex_to_rgb_tuple(primary_hex)
+    hover_hex = _darken_hex(primary_hex, 0.82)
+    st.markdown(
+        f"""
+        <style>
+            :root {{
+                --erp-primary: {primary_hex};
+                --erp-primary-hover: {hover_hex};
+                --erp-primary-soft: rgba({r}, {g}, {b}, 0.10);
+            }}
+
+            button[kind="primary"],
+            div.stButton > button[kind="primary"],
+            div.stFormSubmitButton > button[kind="primary"],
+            div.stDownloadButton > button[kind="primary"] {{
+                background-color: {primary_hex} !important;
+                border-color: {primary_hex} !important;
+                color: #ffffff !important;
+            }}
+
+            button[kind="primary"]:hover,
+            div.stButton > button[kind="primary"]:hover,
+            div.stFormSubmitButton > button[kind="primary"]:hover,
+            div.stDownloadButton > button[kind="primary"]:hover {{
+                background-color: {hover_hex} !important;
+                border-color: {hover_hex} !important;
+                color: #ffffff !important;
+            }}
+
+            h1, h2 {{
+                border-bottom: 2px solid {primary_hex};
+                padding-bottom: 4px;
+            }}
+
+            hr {{
+                border-top: 1px solid rgba({r}, {g}, {b}, 0.35) !important;
+            }}
+
+            [data-testid="stMetricValue"] {{
+                color: {primary_hex};
+            }}
+
+            .stTabs [aria-selected="true"] {{
+                color: {primary_hex} !important;
+                border-bottom-color: {primary_hex} !important;
+            }}
+        </style>
+        """,
+        unsafe_allow_html=True,
+    )
+
 
 st.set_page_config(
     page_title=f"{_nama_pt} - ERP System",
@@ -61,9 +131,11 @@ st.set_page_config(
     initial_sidebar_state="expanded",
 )
 
+_inject_dynamic_theme_css(_primary_color)
+
 
 # ==============================================================================
-# FLASH MESSAGE & SESSION HELPERS
+# FLASH MESSAGE, DEMO PANEL & SESSION HELPERS
 # ==============================================================================
 
 def set_flash(kind: str, message: str, toast: bool = True) -> None:
@@ -99,6 +171,109 @@ def _safe_load(table_name: str) -> pd.DataFrame:
     except Exception as exc:
         st.error(f"Gagal memuat tabel `{table_name}`: {exc}")
         return pd.DataFrame()
+
+
+def _reset_demo_database_tables() -> None:
+    """Membersihkan tabel transaksi, journal, rekanan, master_item, komisi lalu mengisi seed_demo_data()."""
+    for tbl in ("transaksi", "journal", "rekanan", "master_item", "komisi"):
+        replace_table(tbl, pd.DataFrame())
+    seed_demo_data()
+
+
+def render_demo_customization_panel(scope_key: str, expanded: bool = False) -> None:
+    """
+    Menampilkan kotak ekspander '🎨 Siapkan Demo dengan Identitas Perusahaan Anda'
+    hanya ketika is_demo_mode() bernilai True.
+    """
+    if not is_demo_mode():
+        return
+
+    prof_curr = get_company_profile() or {}
+    curr_nama = str(prof_curr.get("nama_pt") or "PT. Nusantara Solusi Teknik")
+    curr_inisial = str(prof_curr.get("inisial_pt") or "NST")
+    raw_c = str(prof_curr.get("primary_color") or "#B91C1C").strip()
+    curr_color = raw_c if re.match(r"^#[0-9A-Fa-f]{6}$", raw_c) else "#B91C1C"
+    curr_logo = str(prof_curr.get("logo_path") or "")
+
+    with st.expander("🎨 Siapkan Demo dengan Identitas Perusahaan Anda", expanded=expanded):
+        st.caption("Mode White-Label Pitching aktif — sesuaikan identitas perusahaan, warna tema, dan data contoh secara instan.")
+
+        c1, c2 = st.columns([2.2, 1.0])
+        with c1:
+            demo_nama_pt = st.text_input(
+                "Nama Perusahaan",
+                value=curr_nama,
+                key=f"demo_nama_pt_{scope_key}",
+            )
+        with c2:
+            demo_inisial_pt = st.text_input(
+                "Inisial PT",
+                value=curr_inisial,
+                max_chars=10,
+                key=f"demo_inisial_pt_{scope_key}",
+            )
+
+        c3, c4 = st.columns([1.0, 2.2])
+        with c3:
+            demo_warna = st.color_picker(
+                "Color Picker Warna Dominan",
+                value=curr_color,
+                key=f"demo_color_{scope_key}",
+            )
+        with c4:
+            demo_logo_up = st.file_uploader(
+                "Upload Logo (PNG/JPG)",
+                type=["png", "jpg", "jpeg"],
+                key=f"demo_logo_{scope_key}",
+            )
+
+        b_col1, b_col2 = st.columns(2)
+        with b_col1:
+            if st.button(
+                "🚀 Terapkan Identitas & Isi Data Contoh",
+                type="primary",
+                use_container_width=True,
+                key=f"btn_apply_demo_{scope_key}",
+            ):
+                df_trx_now = _safe_load("transaksi")
+                if df_trx_now is None or df_trx_now.empty:
+                    seed_demo_data()
+
+                logo_final_path = curr_logo
+                if demo_logo_up is not None:
+                    assets_dir = Path("assets")
+                    assets_dir.mkdir(parents=True, exist_ok=True)
+                    ext_l = Path(demo_logo_up.name).suffix.lower() or ".png"
+                    target_logo = assets_dir / f"demo_logo_{scope_key}{ext_l}"
+                    with open(target_logo, "wb") as f_out:
+                        f_out.write(demo_logo_up.getbuffer())
+                    logo_final_path = str(target_logo)
+
+                nama_bersih = demo_nama_pt.strip() or curr_nama
+                inisial_bersih = demo_inisial_pt.strip().upper() or curr_inisial
+                atas_nama_bersih = nama_bersih.replace(".", "").strip()
+
+                update_company_profile(
+                    {
+                        "nama_pt": nama_bersih,
+                        "inisial_pt": inisial_bersih,
+                        "bank_atas_nama": atas_nama_bersih,
+                        "primary_color": demo_warna,
+                        "logo_path": logo_final_path,
+                    }
+                )
+                set_flash("success", f"Identitas demo '{nama_bersih}' ({inisial_bersih}) & data contoh diterapkan!")
+                st.rerun()
+
+        with b_col2:
+            if st.button(
+                "🔄 Reset Database Demo",
+                use_container_width=True,
+                key=f"btn_reset_demo_{scope_key}",
+            ):
+                _reset_demo_database_tables()
+                set_flash("success", "Database demo berhasil direset dan diisi ulang dengan data contoh.")
+                st.rerun()
 
 
 def _parse_items_df(items_json_str) -> list[dict]:
@@ -478,6 +653,8 @@ def _create_transaction_record(
         else (" (Quotation: tanpa jurnal akrual)." if "quo" in jenis.lower() else "")
     )
     return True, f"Dokumen {doc_id} ({format_rupiah(total)}) berhasil disimpan.{jrn_msg}", doc_id
+
+
 # ==============================================================================
 # SISTEM LOGIN
 # ==============================================================================
@@ -485,7 +662,6 @@ def _create_transaction_record(
 if "user" not in st.session_state:
     st.session_state["user"] = None
 
-# Pulihkan sesi otomatis dari URL jika browser di-refresh (F5)
 if st.session_state["user"] is None:
     saved_u = st.query_params.get("u", "")
     if saved_u:
@@ -521,7 +697,12 @@ if not st.session_state["user"]:
                 else:
                     set_flash("error", "Username atau password salah, atau akun tidak aktif.", toast=False)
                     st.rerun()
+
+        if is_demo_mode():
+            st.write("")
+            render_demo_customization_panel(scope_key="login", expanded=False)
     st.stop()
+
 
 # ==============================================================================
 # SIDEBAR & NAVIGASI BERDASARKAN ROLE
@@ -568,6 +749,7 @@ with st.sidebar:
         st.query_params.clear()
         set_flash("info", "Anda telah keluar dari sesi ERP.")
         st.rerun()
+
 render_flash()
 active_page = st.session_state["active_menu"]
 
@@ -590,7 +772,6 @@ if active_page == "1. Dashboard":
     piutang_120 = balances.get("120", 0.0)
     utang_210 = balances.get("210", 0.0)
 
-    # Hitung Pendapatan (awalan 4), HPP & Beban (awalan 5, 6, 7, 8), dan Laba/Rugi Bersih berjalan
     mutasi_akun_dash: dict[str, dict[str, float]] = {}
     if df_jrn is not None and not df_jrn.empty:
         for _, jr in df_jrn.iterrows():
@@ -626,7 +807,6 @@ if active_page == "1. Dashboard":
     hpp_beban_berjalan = round(hpp_beban_berjalan, 2)
     laba_bersih_berjalan = round(pendapatan_berjalan - hpp_beban_berjalan, 2)
 
-    # 1. Kartu Metrik Lengkap (2 Baris)
     k1, k2, k3, k4 = st.columns(4)
     k1.metric("Kas Petty Cash (110)", format_rupiah(kas_110))
     k2.metric("Bank BCA (112)", format_rupiah(bank_112))
@@ -661,7 +841,6 @@ if active_page == "1. Dashboard":
 
     st.divider()
 
-    # Kumpulkan daftar Piutang & Utang PO berjalan untuk ringkasan & tabel cepat
     daftar_piutang_aktif = []
     daftar_po_aktif = []
 
@@ -709,7 +888,6 @@ if active_page == "1. Dashboard":
     total_nom_piutang_aktif = round(sum(x["Sisa_Piutang_Num"] for x in daftar_piutang_aktif), 2)
     total_nom_po_aktif = round(sum(x["Sisa_Utang_Num"] for x in daftar_po_aktif), 2)
 
-    # 2. Visualisasi & Tabel Ringkas Keuangan (Sebelum Panel Tindak Lanjut)
     st.markdown("### 📈 Ringkasan Kinerja & Tagihan Aktif")
     v_col1, v_col2 = st.columns([1.4, 1.6], gap="large")
 
@@ -763,7 +941,6 @@ if active_page == "1. Dashboard":
     st.divider()
     st.markdown("### 🚨 Panel Perlu Ditindaklanjuti")
 
-    # 1. Piutang Unpaid / Partial
     with st.expander("💳 Piutang Customer (Unpaid / Partial)", expanded=True):
         piutang_rows = []
         if df_trx is not None and not df_trx.empty:
@@ -848,7 +1025,6 @@ if active_page == "1. Dashboard":
                         st.rerun()
                 st.markdown("---")
 
-    # 2. Utang PO Unpaid / Partial
     with st.expander("📦 Utang Purchase Order (Unpaid / Partial)", expanded=True):
         po_rows = []
         if df_trx is not None and not df_trx.empty:
@@ -904,7 +1080,6 @@ if active_page == "1. Dashboard":
                         st.rerun()
                 st.markdown("---")
 
-    # 3. Follow Up Quotation (Draft / Issued)
     with st.expander("📝 Follow Up Quotation (Draft / Issued)", expanded=True):
         quo_fu_rows = []
         if df_trx is not None and not df_trx.empty:
@@ -968,7 +1143,6 @@ if active_page == "1. Dashboard":
                             st.rerun()
                 st.markdown("---")
 
-    # 4. Quotation Won yang Belum Ber-Invoice
     with st.expander("📌 Quotation Won yang Belum Ber-Invoice", expanded=True):
         won_no_inv = []
         if df_trx is not None and not df_trx.empty:
@@ -1004,6 +1178,8 @@ if active_page == "1. Dashboard":
                         st.session_state["hulu_hilir_flow"] = "Alur 3: Quotation ➡️ Invoice Customer Langsung Tanpa PO"
                         st.session_state["hulu_hilir_source_id"] = wid
                         st.rerun()
+
+
 # ==============================================================================
 # MODUL 2: DATABASE REKANAN & MASTER ITEM
 # ==============================================================================
@@ -1158,9 +1334,6 @@ elif active_page == "3. Input Transaksi":
 
     t1, t2, t3 = st.tabs(tab_names)
 
-    # --------------------------------------------------------------------------
-    # TAB 1: BUAT DOKUMEN BARU
-    # --------------------------------------------------------------------------
     with t1:
         st.markdown("#### Buat Dokumen Baru (Quotation / Invoice / PO / Biaya)")
         c_top1, c_top2, c_top3, c_top4 = st.columns([1.4, 2.0, 1.3, 1.3])
@@ -1303,9 +1476,7 @@ elif active_page == "3. Input Transaksi":
                     ]
                 set_flash("success" if ok_c else "warning", msg_c)
                 st.rerun()
-    # --------------------------------------------------------------------------
-    # TAB 2: KOREKSI DOKUMEN & STATUS DP
-    # --------------------------------------------------------------------------
+
     with t2:
         st.markdown("#### Koreksi Dokumen, Catat Pembayaran Baru, Hapus & Cetak PDF")
         if df_trx is None or df_trx.empty:
@@ -1437,9 +1608,6 @@ elif active_page == "3. Input Transaksi":
                         set_flash("warning", f"Dokumen {sel_doc_id} dihapus beserta {j_del} baris jurnal terkait.")
                         st.rerun()
 
-    # --------------------------------------------------------------------------
-    # TAB 3: PANEL HULU-HILIR (3 ALUR)
-    # --------------------------------------------------------------------------
     with t3:
         st.markdown("#### Panel Operasional Hulu-Hilir (3 Alur)")
 
@@ -1761,8 +1929,8 @@ elif active_page == "3. Input Transaksi":
                         )
                         set_flash("success" if ok_3 else "warning", msg_3)
                         st.rerun()
- 
-# --- LANJUT KE BAGIAN 2 ---
+
+
 # ==============================================================================
 # MODUL 4: JURNAL & BUKU BESAR
 # ==============================================================================
@@ -1850,9 +2018,6 @@ elif active_page == "4. Jurnal & Buku Besar":
         ]
     )
 
-    # --------------------------------------------------------------------------
-    # TAB 1: JURNAL UMUM & PENCATATAN PENGELUARAN / TOP UP PETTY CASH
-    # --------------------------------------------------------------------------
     with tab1:
         col_topup, col_exp = st.columns(2, gap="large")
 
@@ -2086,9 +2251,6 @@ elif active_page == "4. Jurnal & Buku Besar":
                 hide_index=True,
             )
 
-    # --------------------------------------------------------------------------
-    # TAB 2: LAPORAN LABA RUGI, NERACA SALDO & ANALISIS PROFIT PER PROJECT
-    # --------------------------------------------------------------------------
     with tab2:
         st.subheader("📉 Laporan Laba Rugi Berjalan")
 
@@ -2285,9 +2447,6 @@ elif active_page == "4. Jurnal & Buku Besar":
         else:
             st.info("Belum ada mutasi jurnal untuk Neraca Saldo.")
 
-    # --------------------------------------------------------------------------
-    # TAB 3: REKONSILIASI BANK BCA (CSV)
-    # --------------------------------------------------------------------------
     with tab3:
         st.subheader("🏦 Rekonsiliasi Bank BCA (CSV) — Akun 112")
         st.caption("Cocokkan otomatis mutasi CSV KlikBCA Bisnis dengan akun 112 pada tabel `journal`, lalu posting 1-klik yang selisih.")
@@ -2484,14 +2643,10 @@ elif active_page == "4. Jurnal & Buku Besar":
             except Exception as err_csv:
                 st.error(f"Gagal memproses CSV BCA: {err_csv}")
 
-    # --------------------------------------------------------------------------
-    # TAB 4: PUSAT PELAPORAN PAJAK (PPN & PPH 23)
-    # --------------------------------------------------------------------------
     with tab4:
         st.subheader("🧾 Pusat Pelaporan Pajak (PPN & PPh 23)")
         st.caption(f"Tarif aktif: **PPN {_ppn_persen:g}%** | **PPh 23 {_pph23_persen:g}%**")
 
-        # PPN Keluaran (220): Kredit - Debit | PPN Masukan (140): Debit - Kredit
         ppn_keluaran_220 = round(
             mutasi_per_akun.get("220", {}).get("KREDIT", 0.0) - mutasi_per_akun.get("220", {}).get("DEBIT", 0.0),
             2,
@@ -2514,7 +2669,6 @@ elif active_page == "4. Jurnal & Buku Besar":
 
         st.divider()
 
-        # Uang Muka PPh 23 (141): Debit - Kredit | Utang PPh 23 (260): Kredit - Debit
         um_pph23_141 = round(
             mutasi_per_akun.get("141", {}).get("DEBIT", 0.0) - mutasi_per_akun.get("141", {}).get("KREDIT", 0.0),
             2,
@@ -2572,7 +2726,6 @@ elif active_page == "5. Komisi & Proyek":
             ]
         )
 
-    # Susun kandidat transaksi/proyek dan nilai basisnya
     basis_per_trx: dict[str, dict[str, object]] = {}
     if df_trans is not None and not df_trans.empty and "id_transaksi" in df_trans.columns:
         for _, tr in df_trans.iterrows():
@@ -2743,7 +2896,6 @@ elif active_page == "5. Komisi & Proyek":
                     },
                 )
 
-                # Otomatis menjurnal ke Beban Gaji & Honor (510) vs Kas/Bank jika Sudah Ditarik
                 if status_kom_in == "Sudah Ditarik":
                     kode_kas_k = akun_kas_kom_sel.split(" - ")[0].strip()
                     nama_kas_k = akun_kas_kom_sel.split(" - ", 1)[1] if " - " in akun_kas_kom_sel else akun_kas_kom_sel
@@ -2963,6 +3115,10 @@ elif active_page == "7. Pengaturan & Database":
         st.error("🔒 Akses ditolak. Modul ini hanya dapat diakses oleh role **Owner**.")
         st.stop()
 
+    if is_demo_mode():
+        render_demo_customization_panel(scope_key="mod7", expanded=True)
+        st.divider()
+
     prof_now = get_company_profile() or {}
 
     tab_cfg1, tab_cfg2, tab_cfg3, tab_cfg4 = st.tabs(
@@ -2974,13 +3130,13 @@ elif active_page == "7. Pengaturan & Database":
         ]
     )
 
-    # --------------------------------------------------------------------------
-    # TAB 1: PROFIL PERUSAHAAN & PAJAK
-    # --------------------------------------------------------------------------
     with tab_cfg1:
         st.subheader("Profil Perusahaan & Tarif Pajak")
         assets_folder = Path("assets")
         assets_folder.mkdir(parents=True, exist_ok=True)
+
+        raw_c_prof = str(prof_now.get("primary_color") or "#B91C1C").strip()
+        def_c_prof = raw_c_prof if re.match(r"^#[0-9A-Fa-f]{6}$", raw_c_prof) else "#B91C1C"
 
         with st.form("form_company_profile_pajak"):
             cp1, cp2 = st.columns(2)
@@ -2999,7 +3155,7 @@ elif active_page == "7. Pengaturan & Database":
                 jab_dir_f = st.text_input("jabatan_direktur", value=str(prof_now.get("jabatan_direktur") or ""))
                 inisial_pt_f = st.text_input("inisial_pt", value=str(prof_now.get("inisial_pt") or ""))
 
-            tp1, tp2, tp3 = st.columns(3)
+            tp1, tp2, tp3, tp4 = st.columns(4)
             with tp1:
                 ppn_f = st.number_input(
                     "ppn_persen (%)",
@@ -3019,6 +3175,8 @@ elif active_page == "7. Pengaturan & Database":
                     format="%.2f",
                 )
             with tp3:
+                primary_color_f = st.color_picker("primary_color (Tema)", value=def_c_prof)
+            with tp4:
                 logo_file = st.file_uploader("Upload Logo PNG/JPG ke `assets/`", type=["png", "jpg", "jpeg"])
 
             logo_aktif = str(prof_now.get("logo_path") or "")
@@ -3052,14 +3210,12 @@ elif active_page == "7. Pengaturan & Database":
                         "logo_path": path_logo_final,
                         "ppn_persen": float(ppn_f),
                         "pph23_persen": float(pph23_f),
+                        "primary_color": primary_color_f,
                     }
                 )
-                set_flash("success", "Profil perusahaan dan tarif pajak berhasil disimpan.")
+                set_flash("success", "Profil perusahaan, warna tema, dan tarif pajak berhasil disimpan.")
                 st.rerun()
 
-    # --------------------------------------------------------------------------
-    # TAB 2: MANAJEMEN PENGGUNA (USERS)
-    # --------------------------------------------------------------------------
     with tab_cfg2:
         st.subheader("Manajemen Pengguna (`users`)")
         df_users = _safe_load("users")
@@ -3130,9 +3286,6 @@ elif active_page == "7. Pengaturan & Database":
                         set_flash("success", f"Pengaturan user '{pick_u}' berhasil diperbarui.")
                         st.rerun()
 
-    # --------------------------------------------------------------------------
-    # TAB 3: EDITOR DATABASE MIRIP EXCEL
-    # --------------------------------------------------------------------------
     with tab_cfg3:
         st.subheader("🗄️ Editor Database Mirip Excel")
         st.caption("Edit langsung pada tabel lalu klik **💾 Simpan Perubahan Tabel** untuk memanggil `replace_table(...)`.")
@@ -3155,9 +3308,6 @@ elif active_page == "7. Pengaturan & Database":
             set_flash("success", f"Tabel `{tabel_pilihan}` berhasil disimpan melalui `replace_table`.")
             st.rerun()
 
-    # --------------------------------------------------------------------------
-    # TAB 4: IMPORT COA / DATA EXCEL & BACKUP DATABASE
-    # --------------------------------------------------------------------------
     with tab_cfg4:
         st.subheader("📦 Import COA / Excel & Full Backup Database")
 

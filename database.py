@@ -20,7 +20,7 @@ _PG_ENGINE_CACHE: dict[str, Engine] = {}
 
 
 # ==============================================================================
-# 1. DETEKSI MODE HYBRID (POSTGRESQL CLOUD VS SQLITE LOKAL) & KONEKSI
+# 1. DETEKSI MODE HYBRID (POSTGRESQL CLOUD VS SQLITE LOKAL) & DEMO MODE
 # ==============================================================================
 
 def _get_raw_database_url() -> str:
@@ -38,6 +38,34 @@ def _get_raw_database_url() -> str:
         db_url = str(os.environ.get("DATABASE_URL") or "").strip()
 
     return db_url
+
+
+def _parse_bool_flag(val) -> bool:
+    """Mengonversi nilai secrets/env menjadi boolean secara aman."""
+    if isinstance(val, bool):
+        return val
+    if val is None:
+        return False
+    return str(val).strip().lower() in {"1", "true", "yes", "on"}
+
+
+def is_demo_mode() -> bool:
+    """
+    Mengecek apakah DEMO_MODE aktif ('true' / True) di st.secrets atau os.environ.
+    Default False agar aplikasi Live PT Nareswa tidak menampilkan panel demo.
+    """
+    try:
+        import streamlit as st  # type: ignore
+
+        if hasattr(st, "secrets") and "DEMO_MODE" in st.secrets:
+            return _parse_bool_flag(st.secrets["DEMO_MODE"])
+    except Exception:
+        pass
+
+    if "DEMO_MODE" in os.environ:
+        return _parse_bool_flag(os.environ.get("DEMO_MODE"))
+
+    return False
 
 
 def _normalize_postgres_uri(raw_uri: str) -> str:
@@ -252,6 +280,7 @@ TABLE_COLUMNS_SCHEMA: dict[str, list[str]] = {
         "logo_path",
         "ppn_persen",
         "pph23_persen",
+        "primary_color",
     ],
     "users": [
         "id",
@@ -362,8 +391,13 @@ def _init_postgres_database() -> None:
             "inisial_pt" TEXT,
             "logo_path" TEXT,
             "ppn_persen" DOUBLE PRECISION DEFAULT 11.0,
-            "pph23_persen" DOUBLE PRECISION DEFAULT 2.0
+            "pph23_persen" DOUBLE PRECISION DEFAULT 2.0,
+            "primary_color" TEXT DEFAULT '#B91C1C'
         );
+        """,
+        """
+        ALTER TABLE company_profile
+        ADD COLUMN IF NOT EXISTS "primary_color" TEXT DEFAULT '#B91C1C';
         """,
         """
         CREATE TABLE IF NOT EXISTS users (
@@ -480,12 +514,12 @@ def _init_postgres_database() -> None:
                         "id", "nama_pt", "tagline", "alamat", "telepon", "email", "npwp",
                         "bank_nama", "bank_norek", "bank_atas_nama",
                         "nama_direktur", "jabatan_direktur", "inisial_pt", "logo_path",
-                        "ppn_persen", "pph23_persen"
+                        "ppn_persen", "pph23_persen", "primary_color"
                     ) VALUES (
                         :id, :nama_pt, :tagline, :alamat, :telepon, :email, :npwp,
                         :bank_nama, :bank_norek, :bank_atas_nama,
                         :nama_direktur, :jabatan_direktur, :inisial_pt, :logo_path,
-                        :ppn_persen, :pph23_persen
+                        :ppn_persen, :pph23_persen, :primary_color
                     ) ON CONFLICT ("id") DO NOTHING;
                 """),
                 {
@@ -505,6 +539,7 @@ def _init_postgres_database() -> None:
                     "logo_path": "",
                     "ppn_persen": 11.0,
                     "pph23_persen": 2.0,
+                    "primary_color": "#B91C1C",
                 },
             )
 
@@ -538,7 +573,7 @@ def _init_postgres_database() -> None:
 
 
 def init_database(db_path: str = DB_PATH) -> None:
-    """Menginisialisasi seluruh tabel dan mengisi data awal default (SQLite / PostgreSQL)."""
+    """Menginisialisasi seluruh tabel, migrasi kolom opsional, dan mengisi data awal default."""
     if is_postgres_mode():
         _init_postgres_database()
         return
@@ -564,9 +599,16 @@ def init_database(db_path: str = DB_PATH) -> None:
                 inisial_pt TEXT,
                 logo_path TEXT,
                 ppn_persen REAL DEFAULT 11.0,
-                pph23_persen REAL DEFAULT 2.0
+                pph23_persen REAL DEFAULT 2.0,
+                primary_color TEXT DEFAULT '#B91C1C'
             );
         """)
+
+        # Migrasi otomatis kolom primary_color pada database SQLite lama bila belum ada
+        cur.execute("PRAGMA table_info(company_profile);")
+        existing_cp_cols = {str(info[1]).lower() for info in cur.fetchall()}
+        if "primary_color" not in existing_cp_cols:
+            cur.execute("ALTER TABLE company_profile ADD COLUMN primary_color TEXT DEFAULT '#B91C1C';")
 
         cur.execute("""
             CREATE TABLE IF NOT EXISTS users (
@@ -685,8 +727,8 @@ def init_database(db_path: str = DB_PATH) -> None:
                     id, nama_pt, tagline, alamat, telepon, email, npwp,
                     bank_nama, bank_norek, bank_atas_nama,
                     nama_direktur, jabatan_direktur, inisial_pt, logo_path,
-                    ppn_persen, pph23_persen
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                    ppn_persen, pph23_persen, primary_color
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
                 """,
                 (
                     1,
@@ -705,7 +747,16 @@ def init_database(db_path: str = DB_PATH) -> None:
                     "",
                     11.0,
                     2.0,
+                    "#B91C1C",
                 ),
+            )
+        else:
+            cur.execute(
+                """
+                UPDATE company_profile
+                SET primary_color = '#B91C1C'
+                WHERE primary_color IS NULL OR TRIM(primary_color) = '';
+                """
             )
 
         cur.execute("SELECT COUNT(*) FROM users;")
@@ -793,7 +844,10 @@ def get_company_profile(db_path: str = DB_PATH) -> dict:
             ).mappings().first()
             if row is None:
                 row = conn.execute(text("SELECT * FROM company_profile LIMIT 1;")).mappings().first()
-            return dict(row) if row is not None else {}
+            prof = dict(row) if row is not None else {}
+            if not str(prof.get("primary_color") or "").strip():
+                prof["primary_color"] = "#B91C1C"
+            return prof
 
     conn = get_connection(db_path)
     try:
@@ -803,13 +857,16 @@ def get_company_profile(db_path: str = DB_PATH) -> dict:
         if row is None:
             cur.execute("SELECT * FROM company_profile LIMIT 1;")
             row = cur.fetchone()
-        return dict(row) if row is not None else {}
+        prof = dict(row) if row is not None else {}
+        if prof and not str(prof.get("primary_color") or "").strip():
+            prof["primary_color"] = "#B91C1C"
+        return prof
     finally:
         conn.close()
 
 
 def update_company_profile(data_dict: dict, db_path: str = DB_PATH) -> bool:
-    """Memperbarui kolom profil perusahaan dan pengaturan pajak."""
+    """Memperbarui kolom profil perusahaan, warna tema, dan pengaturan pajak."""
     if not data_dict:
         return False
 
@@ -829,6 +886,7 @@ def update_company_profile(data_dict: dict, db_path: str = DB_PATH) -> bool:
         "logo_path",
         "ppn_persen",
         "pph23_persen",
+        "primary_color",
     }
 
     payload = {k: v for k, v in data_dict.items() if k in allowed_cols}
@@ -839,17 +897,21 @@ def update_company_profile(data_dict: dict, db_path: str = DB_PATH) -> bool:
         payload["ppn_persen"] = _safe_float(payload["ppn_persen"], 11.0)
     if "pph23_persen" in payload:
         payload["pph23_persen"] = _safe_float(payload["pph23_persen"], 2.0)
+    if "primary_color" in payload:
+        c_val = str(payload["primary_color"] or "").strip()
+        payload["primary_color"] = c_val if re.match(r"^#[0-9A-Fa-f]{6}$", c_val) else "#B91C1C"
 
     if is_postgres_mode():
         engine = get_pg_engine()
         with engine.begin() as conn:
+            conn.execute(text('ALTER TABLE company_profile ADD COLUMN IF NOT EXISTS "primary_color" TEXT DEFAULT \'#B91C1C\';'))
             exists = (conn.execute(text('SELECT COUNT(*) FROM company_profile WHERE "id" = 1;')).scalar() or 0) > 0
             if exists:
                 set_clause = ", ".join([f"{_q_ident(col)} = :{col}" for col in payload.keys()])
                 params = {**payload, "target_id": 1}
                 conn.execute(text(f'UPDATE company_profile SET {set_clause} WHERE "id" = :target_id;'), params)
             else:
-                payload_with_id = {"id": 1, **payload}
+                payload_with_id = {"id": 1, "primary_color": "#B91C1C", **payload}
                 cols_sql = ", ".join(_q_ident(c) for c in payload_with_id.keys())
                 placeholders = ", ".join(f":{c}" for c in payload_with_id.keys())
                 conn.execute(
@@ -861,6 +923,11 @@ def update_company_profile(data_dict: dict, db_path: str = DB_PATH) -> bool:
     conn = get_connection(db_path)
     try:
         cur = conn.cursor()
+        cur.execute("PRAGMA table_info(company_profile);")
+        existing_cols = {str(info[1]).lower() for info in cur.fetchall()}
+        if "primary_color" not in existing_cols:
+            cur.execute("ALTER TABLE company_profile ADD COLUMN primary_color TEXT DEFAULT '#B91C1C';")
+
         cur.execute("SELECT COUNT(*) FROM company_profile WHERE id = 1;")
         exists = cur.fetchone()[0] > 0
 
@@ -869,7 +936,7 @@ def update_company_profile(data_dict: dict, db_path: str = DB_PATH) -> bool:
             values = list(payload.values()) + [1]
             cur.execute(f"UPDATE company_profile SET {set_clause} WHERE id = ?;", values)
         else:
-            payload_with_id = {"id": 1, **payload}
+            payload_with_id = {"id": 1, "primary_color": "#B91C1C", **payload}
             cols_sql = ", ".join(payload_with_id.keys())
             placeholders = ", ".join(["?"] * len(payload_with_id))
             cur.execute(
@@ -1751,11 +1818,11 @@ def seed_demo_data(db_path: str = DB_PATH) -> dict[str, int]:
             "inisial_pt": "NST",
             "ppn_persen": 11.0,
             "pph23_persen": 2.0,
+            "primary_color": "#B91C1C",
         },
         db_path=db_path,
     )
 
-    # 1. Pastikan seluruh 28 akun COA tersedia
     df_coa_existing = load_table("coa", db_path=db_path)
     existing_coa_codes = set(df_coa_existing["No_Akun"].astype(str).str.strip()) if not df_coa_existing.empty else set()
     coa_added = 0
@@ -1773,7 +1840,6 @@ def seed_demo_data(db_path: str = DB_PATH) -> dict[str, int]:
             )
             coa_added += 1
 
-    # 2. Seed Rekanan (Customer & Supplier)
     demo_rekanan = [
         {
             "Kode_Rekanan": "CUST-NST-001",
@@ -1817,7 +1883,6 @@ def seed_demo_data(db_path: str = DB_PATH) -> dict[str, int]:
             insert_row("rekanan", r, db_path=db_path)
             rek_added += 1
 
-    # 3. Seed Master Item
     demo_items = [
         {
             "Nama_Item": "Panel Kontrol PLC Siemens S7-1200 Complete",
@@ -1861,7 +1926,6 @@ def seed_demo_data(db_path: str = DB_PATH) -> dict[str, int]:
             insert_row("master_item", itm, db_path=db_path)
             itm_added += 1
 
-    # 4. Seed Dokumen Transaksi (Quotation, PO, Invoice Lunas, Invoice Jasa Partial/Termin)
     quo1_items = [
         {
             "Nama_Item": "Panel Kontrol PLC Siemens S7-1200 Complete",
@@ -2066,10 +2130,8 @@ def seed_demo_data(db_path: str = DB_PATH) -> dict[str, int]:
             insert_row("transaksi", trx, db_path=db_path)
             trx_added += 1
 
-    # 5. Seed Jurnal Akuntansi Double-Entry yang Seimbang
     jrn_added = 0
 
-    # Modal awal perusahaan
     if append_journal_entry(
         tanggal="2026-11-01",
         no_ref="JRN-MODAL-001",
@@ -2082,7 +2144,6 @@ def seed_demo_data(db_path: str = DB_PATH) -> dict[str, int]:
     ):
         jrn_added += 1
 
-    # Akrual PO Supplier (PO/NST/2026/11/001)
     if append_journal_entry(
         tanggal="2026-11-06",
         no_ref="ACC-PO/NST/2026/11/001",
@@ -2096,7 +2157,6 @@ def seed_demo_data(db_path: str = DB_PATH) -> dict[str, int]:
     ):
         jrn_added += 1
 
-    # Pelunasan PO Supplier
     if append_journal_entry(
         tanggal="2026-11-15",
         no_ref="PAY-PO/NST/2026/11/001",
@@ -2109,7 +2169,6 @@ def seed_demo_data(db_path: str = DB_PATH) -> dict[str, int]:
     ):
         jrn_added += 1
 
-    # Akrual Invoice Goods (INV/NST/2026/11/001)
     if append_journal_entry(
         tanggal="2026-11-18",
         no_ref="ACC-INV/NST/2026/11/001",
@@ -2123,7 +2182,6 @@ def seed_demo_data(db_path: str = DB_PATH) -> dict[str, int]:
     ):
         jrn_added += 1
 
-    # Pelunasan Invoice Goods dari Customer
     if append_journal_entry(
         tanggal="2026-11-25",
         no_ref="RCV-INV/NST/2026/11/001",
@@ -2136,7 +2194,6 @@ def seed_demo_data(db_path: str = DB_PATH) -> dict[str, int]:
     ):
         jrn_added += 1
 
-    # Akrual Invoice DP Jasa (INV/NST/2026/11/002)
     if append_journal_entry(
         tanggal="2026-11-24",
         no_ref="ACC-INV/NST/2026/11/002",
@@ -2150,7 +2207,6 @@ def seed_demo_data(db_path: str = DB_PATH) -> dict[str, int]:
     ):
         jrn_added += 1
 
-    # Penerimaan DP Jasa dengan Potongan PPh 23 2% (Rp 400.000)
     if append_journal_entry(
         tanggal="2026-11-27",
         no_ref="RCV-INV/NST/2026/11/002",
@@ -2164,7 +2220,6 @@ def seed_demo_data(db_path: str = DB_PATH) -> dict[str, int]:
     ):
         jrn_added += 1
 
-    # Beban Operasional Bulanan
     if append_journal_entry(
         tanggal="2026-11-28",
         no_ref="EXP-OPS-2026-11",
